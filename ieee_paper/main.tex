@@ -1,0 +1,531 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+% ===================== Packages =====================
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{hyperref}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+
+% Figures live in the figures/ subfolder
+\graphicspath{{figures/}}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+% ===================== Title =====================
+\title{Cross-Weather Deep Learning for Robust Road Object Detection}
+
+\author{
+\IEEEauthorblockN{Himanshu Leel}
+\IEEEauthorblockA{
+Department of Computer Science \\
+\textit{Deep Learning Course Project} \\
+Email: himanshuleel5113@gmail.com}
+}
+
+\maketitle
+
+% ===================== Abstract =====================
+\begin{abstract}
+Perception modules in self-driving vehicles are usually tuned on clear-sky imagery, yet their accuracy drops sharply once the scene turns foggy, rainy, dusty, or snow-covered. We study this behaviour in a controlled way using the compact YOLO11-Nano detector together with the DAWN (Detection in Adverse Weather Nature) collection, which holds 1,027 genuine road photographs and 7,846 labelled boxes spread over four weather types. To measure how far a model can travel from the conditions it was trained on, we introduce a \textit{Leave-One-Weather-Out} (LOWO) scheme: the network sees three weather categories during training and is then scored on the one category it never encountered. We additionally ask whether applying synthetic weather effects to the training frames (artificial fog, rain, snow, and brightness shifts) can claw back the accuracy lost to this shift. The measurements show that holding out a weather type can cost as much as 39.5\% of the mixed-condition mAP@50. Synthetic augmentation helps unevenly: for held-out snow it lifts test mAP@50 from 0.354 to 0.452---a relative gain of 27.8\%---whereas for other conditions the effect is small or mildly negative. Taken together, the results argue that weather-conscious training and evaluation are necessary for dependable driving perception, and they single out snow as the hardest condition to anticipate.
+\end{abstract}
+
+\begin{IEEEkeywords}
+object detection, adverse weather, domain generalization, YOLO, autonomous driving, data augmentation, weather robustness, DAWN dataset
+\end{IEEEkeywords}
+
+% ===================== I. Introduction =====================
+\section{Introduction}
+
+Detecting objects reliably is one of the building blocks of a self-driving stack: the vehicle must locate pedestrians, cyclists, and surrounding traffic many times per second. Learning-based detectors in the YOLO \cite{redmon2016yolo}, SSD \cite{liu2016ssd}, and Faster R-CNN \cite{ren2015faster} families report strong accuracy on curated benchmarks. Their dependability, however, tends to fall apart once the input no longer resembles the training images---an effect commonly called \textit{domain shift} \cite{wang2018deep}.
+
+Fog, rainfall, blowing sand, and snow each alter an image in their own way: contrast flattens, droplets or flakes occlude objects, sunlight scatters into glare, and familiar road textures disappear under a white or dusty layer. In practice these effects stack onto an even harder problem---a detector tuned on bright daytime footage from one region may suddenly face a snowstorm elsewhere, with nothing comparable in its training history.
+
+A good deal of prior effort targets one weather type at a time, for instance networks that remove haze \cite{li2018benchmarking}, erase rain streaks \cite{yang2017deep}, or adapt to a single known condition. What remains comparatively under-explored is the \textit{cross-weather} question: if one model is trained on a subset of weather conditions, how well does it hold up on a condition it was never shown?
+
+The present paper contributes the following:
+
+\begin{enumerate}
+    \item A \textbf{Leave-One-Weather-Out (LOWO)} evaluation scheme that puts a concrete number on the accuracy lost when a detector meets an unseen weather condition.
+    \item A full empirical sweep of YOLO11-Nano on DAWN spanning 9 configurations---one mixed baseline, four LOWO runs, and four LOWO runs that add weather augmentation.
+    \item An assessment of whether \textbf{pixel-space weather augmentation} (synthesised fog, rain, snow, and brightness jitter) can close the cross-weather gap.
+    \item Evidence that \textbf{snow} is the single most difficult held-out condition, and that augmentation recovers the most ground precisely there (+27.8\% relative mAP@50).
+\end{enumerate}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.95\columnwidth]{pipeline.png}
+    \caption{End-to-end pipeline of the study, from preparing the raw DAWN frames and splitting them by weather, through YOLO11-Nano training, to the cross-weather scoring stage.}
+    \label{fig:pipeline}
+\end{figure}
+
+% ===================== II. Related Work =====================
+\section{Related Work}
+
+\subsection{Detecting Objects Under Bad Weather}
+
+A first wave of weather-robust detectors leaned on a clean-up step applied before detection---single-image dehazing \cite{li2018benchmarking}, rain-streak removal \cite{yang2017deep}, or general visibility restoration---after which an ordinary detector took over. Such cascades work for mild corruption but add runtime cost and can leave behind restoration artefacts that mislead the detector downstream.
+
+More recent designs fold weather robustness into the detector itself. FCADet \cite{liu2024fcadet}, for example, embeds frequency-aware feature calibration inside the backbone, and the MLE-YOLO line couples Multi-Scale Parallel Topology Modules with Multi-Path Aggregation Networks to cope with degraded inputs. These end-to-end schemes avoid a separate restoration stage.
+
+\subsection{Benchmarks Built for Weather}
+
+A handful of datasets concentrate on difficult conditions. DAWN \cite{kenk2020dawn} offers 1,027 frames covering fog, rain, sand, and snow with PASCAL VOC boxes. BDD100K \cite{yu2020bdd100k} is far larger and tags weather among many attributes, while ACDC \cite{sakaridis2021acdc} gathers fog, night, rain, and snow for segmentation. We work with DAWN because its modest size and even spread across the four conditions make a clean, controlled cross-weather comparison practical.
+
+\subsection{Generalising Across Domains}
+
+Domain generalisation seeks models that transfer to target domains that were unavailable at training time \cite{wang2022generalizing}. For driving, those unseen targets show up as new weather, lighting, or locations. Reported remedies include randomising the training domain, transferring image style, and adversarial objectives. The weather augmentation we apply can be read as a lightweight form of domain randomisation.
+
+\subsection{The YOLO Line}
+
+Since the original single-stage formulation \cite{redmon2016yolo}, YOLO has gone through many revisions; later versions brought decoupled prediction heads, anchor-free targets, and refined training recipes. The YOLO11 generation \cite{ultralytics2024} continues this trend, and its Nano variant reaches a favourable speed--accuracy balance---roughly 2.6M weights and 6.5 GFLOPs---which suits real-time use on constrained hardware.
+
+% ===================== III. Methodology =====================
+\section{Methodology}
+
+\subsection{The DAWN Dataset}
+
+DAWN \cite{kenk2020dawn} assembles 1,027 real road photographs taken under four demanding weather conditions. Its make-up is listed in Table~\ref{tab:dataset_stats}, and Fig.~\ref{fig:weather_dist} plots the per-condition image and box counts.
+
+\begin{table}[htbp]
+\caption{Composition of the DAWN Dataset}
+\label{tab:dataset_stats}
+\centering
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Weather} & \textbf{Images} & \textbf{Bounding Boxes} & \textbf{Proportion} \\
+\midrule
+Fog & 300 & 1,951 & 24.9\% \\
+Rain & 200 & 1,588 & 20.2\% \\
+Sand & 323 & 2,235 & 28.5\% \\
+Snow & 204 & 2,072 & 26.4\% \\
+\midrule
+\textbf{Total} & \textbf{1,027} & \textbf{7,846} & \textbf{100\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.9\columnwidth]{weather_dist.png}
+    \caption{How images and labelled boxes are spread across the four DAWN weather conditions.}
+    \label{fig:weather_dist}
+\end{figure}
+
+Seven object categories are labelled: \textit{person}, \textit{bicycle}, \textit{car}, \textit{motorcycle}, \textit{bus}, \textit{train}, and \textit{truck}. Their frequencies appear in Table~\ref{tab:class_dist} and are charted in Fig.~\ref{fig:class_dist}.
+
+\begin{table}[htbp]
+\caption{Per-Class Instance Counts in DAWN}
+\label{tab:class_dist}
+\centering
+\begin{tabular}{lrr}
+\toprule
+\textbf{Class} & \textbf{Instances} & \textbf{Percentage} \\
+\midrule
+person & 477 & 6.08\% \\
+bicycle & 26 & 0.33\% \\
+car & 6,454 & 82.26\% \\
+motorcycle & 81 & 1.03\% \\
+bus & 161 & 2.05\% \\
+train & 1 & 0.01\% \\
+truck & 646 & 8.23\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.9\columnwidth]{class_dist.png}
+    \caption{Category frequencies in DAWN. A single class, \textit{car}, accounts for 82.3\% of all boxes---a skew typical of real traffic scenes.}
+    \label{fig:class_dist}
+\end{figure}
+
+One feature stands out and is worth flagging early: the label distribution is heavily lopsided. The \textit{car} category alone supplies 82.3\% of all boxes, while \textit{train} appears exactly once. This is a property of the real scenes rather than a defect, but it does make per-class AP for the rarest categories unstable, and we treat it as a known caveat.
+
+\subsubsection{Preparing the Data}
+
+In their original form the DAWN labels carry gap-filled category indices $\{1,2,3,4,6,7,8\}$. As sketched in Fig.~\ref{fig:data_prep}, we wrote small utilities that (i) recover the human-readable class names by matching each PASCAL VOC XML with its YOLO-format counterpart, (ii) compress the indices into a dense range $\{0,\dots,6\}$, and (iii) assemble a single pool of images whose filenames are prefixed by weather (e.g. \texttt{fog\_0001.jpg}) so that weather-aware splitting becomes trivial.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\columnwidth]{data_prep.png}
+    \caption{Data-preparation steps: recovering class names from the VOC XMLs, re-indexing categories, and building one weather-tagged image pool.}
+    \label{fig:data_prep}
+\end{figure}
+
+\subsection{Detector: YOLO11-Nano}
+
+We adopt YOLO11-Nano (\texttt{yolo11n.pt}) as our detector because it keeps accuracy respectable while staying light enough for live inference. Its layout is shown in Fig.~\ref{fig:yolo_arch}, and its headline figures are:
+
+\begin{itemize}
+    \item \textbf{Weights:} about 2.6M
+    \item \textbf{Compute:} 6.5 GFLOPs
+    \item \textbf{Design:} a CSP-style backbone feeding a decoupled, anchor-free head, trained with mosaic augmentation
+    \item \textbf{Initialisation:} COCO-pretrained weights, with the classification head remapped onto our 7-category label set
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\columnwidth]{yolo_arch.png}
+    \caption{Schematic of YOLO11-Nano: a CSP backbone, a feature-pyramid neck, and an anchor-free decoupled head ($\approx$2.6M parameters, 6.5 GFLOPs).}
+    \label{fig:yolo_arch}
+\end{figure}
+
+\subsection{Training Settings}
+
+So that every run is comparable, we fix the same hyper-parameters throughout:
+
+\begin{itemize}
+    \item Epochs: 40
+    \item Batch size: 16
+    \item Input resolution: 640$\times$640
+    \item Optimiser: AdamW (base learning rate $0.01$, momentum $0.937$)
+    \item Seed: 42
+    \item Mosaic probability: 1.0
+    \item Random-erasing probability: 0.4
+    \item Hardware: Google Colab with an NVIDIA Tesla T4 (16~GB)
+\end{itemize}
+
+\subsection{Design of the Experiments}
+
+Three families of runs, nine in total, are organised as in Fig.~\ref{fig:experiments}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\columnwidth]{experiments.png}
+    \caption{The nine runs at a glance: one mixed baseline, four Leave-One-Weather-Out runs, and the same four LOWO runs repeated with weather augmentation.}
+    \label{fig:experiments}
+\end{figure}
+
+\subsubsection{Mixed Baseline}
+
+Here the four weather pools are merged and partitioned 70/15/15 into train, validation, and test, with stratification by weather so each split keeps the overall weather mix. This serves as the optimistic reference point, since training and testing draw from the same weather distribution.
+
+\subsubsection{Leave-One-Weather-Out (LOWO)}
+
+This is the heart of the study. For every weather condition $w \in \{\text{fog, rain, sand, snow}\}$ we set:
+\begin{equation}
+    \mathcal{D}_{\text{train}}^{(w)} = \bigcup_{w' \neq w} \mathcal{D}_{w'}, \quad \mathcal{D}_{\text{test}}^{(w)} = \mathcal{D}_{w}
+\end{equation}
+
+The pooled frames from the three remaining conditions are then cut 85/15 into training and validation. By construction the validation frames match the training weather (in-domain), whereas the test frames belong entirely to the withheld condition (out-of-domain). The arrangement therefore isolates exactly the quantity we care about: the cross-weather generalisation gap.
+
+\subsubsection{LOWO Plus Weather Augmentation}
+
+This family repeats LOWO but perturbs each training frame with an Albumentations \cite{buslaev2020albumentations} pipeline:
+
+\begin{itemize}
+    \item \texttt{RandomFog} (intensity 0.1--0.3)
+    \item \texttt{RandomRain} (default droplet settings)
+    \item \texttt{RandomSnow} (coefficient 0.1--0.3)
+    \item \texttt{RandomBrightnessContrast} ($\pm$0.2)
+    \item \texttt{Blur} (kernel 3--5)
+\end{itemize}
+
+Because every transform acts only on pixels, the boxes stay valid, letting the model rehearse weather-like corruption without any relabelling.
+
+\subsection{Scoring}
+
+We rely on the usual detection yardsticks:
+\begin{itemize}
+    \item \textbf{mAP@50}: mean average precision at an IoU cut-off of 0.50
+    \item \textbf{mAP@50-95}: mean AP averaged over IoU cut-offs from 0.50 to 0.95 (step 0.05)
+    \item \textbf{Precision} and \textbf{recall} at the best confidence operating point
+    \item \textbf{Confusion matrices} and \textbf{precision--recall curves} for each run
+\end{itemize}
+
+% ===================== IV. Results =====================
+\section{Results}
+
+\subsection{Headline Numbers}
+
+Table~\ref{tab:main_results} collects the main outcomes for all nine runs, listing both validation mAP@50 (in-domain under LOWO) and test mAP@50 (out-of-domain for LOWO, mixed for the baseline).
+
+\begin{table}[htbp]
+\caption{Validation and Test mAP@50 for Every Run}
+\label{tab:main_results}
+\centering
+\begin{tabular}{lccc}
+\toprule
+\textbf{Experiment} & \textbf{Val mAP@50} & \textbf{Test mAP@50} & \textbf{Test mAP@50-95} \\
+\midrule
+Baseline Mixed & 0.572 & \textbf{0.585} & \textbf{0.376} \\
+\midrule
+LOWO-Fog & 0.710 & 0.514 & 0.301 \\
+LOWO-Rain & 0.659 & 0.571 & 0.320 \\
+LOWO-Sand & 0.726 & 0.407 & 0.250 \\
+LOWO-Snow & 0.697 & 0.354 & 0.224 \\
+\midrule
+LOWO-Fog+Aug & 0.671 & 0.483 & 0.289 \\
+LOWO-Rain+Aug & 0.630 & 0.516 & 0.295 \\
+LOWO-Sand+Aug & 0.751 & 0.413 & 0.257 \\
+LOWO-Snow+Aug & 0.679 & 0.452 & 0.313 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{How Training Progresses}
+
+Fig.~\ref{fig:baseline_results} traces the baseline run across its 40 epochs. Convergence is reached comfortably within the budget: box loss falls from 1.32 at the first epoch to 0.95 at the last, classification loss from 1.50 to 0.54, and mAP@50 climbs steadily to 0.572.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.92\textwidth]{baseline_results.png}
+    \caption{Learning curves for the mixed baseline over 40 epochs: training and validation box/classification/DFL losses alongside precision, recall, mAP@50, and mAP@50-95.}
+    \label{fig:baseline_results}
+\end{figure*}
+
+\subsection{Detection Quality and Error Structure}
+
+Fig.~\ref{fig:baseline_pr} pairs the baseline precision--recall curve with its normalised confusion matrix. Unsurprisingly, the abundant \textit{car} category reaches the highest AP, whereas the scarce categories are weaker and noisier. A sample of the detector's output on a validation batch is shown in Fig.~\ref{fig:baseline_pred}.
+
+\begin{figure}[htbp]
+    \centering
+    \begin{subfigure}{\columnwidth}
+        \centering
+        \includegraphics[width=0.72\columnwidth]{baseline_pr_curve.png}
+        \caption{Precision--recall curves (per class and overall).}
+    \end{subfigure}
+    \\[6pt]
+    \begin{subfigure}{\columnwidth}
+        \centering
+        \includegraphics[width=0.78\columnwidth]{baseline_confusion.png}
+        \caption{Normalised confusion matrix.}
+    \end{subfigure}
+    \caption{Baseline evaluation: (a) precision--recall behaviour and (b) the normalised confusion matrix over the seven categories.}
+    \label{fig:baseline_pr}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\columnwidth]{baseline_predictions.jpg}
+    \caption{Example predictions from the baseline model on a validation batch, with predicted boxes and confidence scores over several adverse-weather scenes.}
+    \label{fig:baseline_pred}
+\end{figure}
+
+\subsection{Sizing the Cross-Weather Gap}
+
+Putting a weather type entirely out of reach during training exacts a clear toll. Table~\ref{tab:domain_gap} measures each LOWO run against the mixed baseline.
+
+\begin{table}[htbp]
+\caption{Drop in Test mAP@50 Relative to the Mixed Baseline}
+\label{tab:domain_gap}
+\centering
+\begin{tabular}{lccc}
+\toprule
+\textbf{Held-Out} & \textbf{Baseline} & \textbf{LOWO} & \textbf{Relative Drop} \\
+\midrule
+Fog & 0.585 & 0.514 & $-12.1\%$ \\
+Rain & 0.585 & 0.571 & $-2.4\%$ \\
+Sand & 0.585 & 0.407 & $-30.4\%$ \\
+Snow & 0.585 & 0.354 & $-39.5\%$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Several points stand out:
+\begin{itemize}
+    \item \textbf{Snow} opens the widest gap ($-39.5\%$), implying its appearance is the least like the other three conditions.
+    \item \textbf{Sand} is also costly to withhold ($-30.4\%$), plausibly because its particle haze and colour cast are distinctive.
+    \item \textbf{Rain} transfers best ($-2.4\%$), consistent with wet, overcast cues that also surface within the fog and snow subsets.
+    \item \textbf{Fog} sits in between ($-12.1\%$); the contrast loss it introduces is partly echoed by the other conditions.
+\end{itemize}
+
+\subsection{Why Validation Flatters LOWO Models}
+
+A revealing contrast appears in the numbers: LOWO models post \textit{better} validation mAP@50 (0.66--0.73) than the baseline (0.57), yet weaker test mAP@50 (0.35--0.57 against 0.59). This is exactly what the protocol predicts---validation is in-domain, so the detector happily fits the weather it has already seen. The distance between validation and test, reported in Table~\ref{tab:val_test_gap}, is a direct readout of the cross-weather shift.
+
+\begin{table}[htbp]
+\caption{In-Domain Validation vs.\ Out-of-Domain Test (mAP@50) Under LOWO}
+\label{tab:val_test_gap}
+\centering
+\begin{tabular}{lccc}
+\toprule
+\textbf{Held-Out} & \textbf{Val (In-Domain)} & \textbf{Test (Out-Domain)} & \textbf{Gap} \\
+\midrule
+Fog & 0.710 & 0.514 & 0.196 \\
+Rain & 0.659 & 0.571 & 0.088 \\
+Sand & 0.726 & 0.407 & 0.319 \\
+Snow & 0.697 & 0.354 & 0.343 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{What Weather Augmentation Buys}
+
+Table~\ref{tab:aug_effect} sets each LOWO run beside its augmented twin on the held-out test split, and Fig.~\ref{fig:comparison} draws the same comparison.
+
+\begin{table}[htbp]
+\caption{Change in Test mAP@50 When Weather Augmentation Is Added}
+\label{tab:aug_effect}
+\centering
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Held-Out} & \textbf{LOWO} & \textbf{LOWO+Aug} & \textbf{$\Delta$} & \textbf{Rel. Change} \\
+\midrule
+Fog & 0.514 & 0.483 & $-0.031$ & $-6.0\%$ \\
+Rain & 0.571 & 0.516 & $-0.055$ & $-9.6\%$ \\
+Sand & 0.407 & 0.413 & $+0.006$ & $+1.5\%$ \\
+Snow & 0.354 & 0.452 & $+\mathbf{0.098}$ & $+\mathbf{27.8\%}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\columnwidth]{cross_weather_comparison.png}
+    \caption{Test mAP@50 for each held-out condition, with and without weather augmentation. The snow case benefits dramatically; the remaining conditions move only slightly.}
+    \label{fig:comparison}
+\end{figure}
+
+The augmentation story is not uniform:
+\begin{itemize}
+    \item \textbf{Snow (+27.8\%)}: a decisive jump. The \texttt{RandomSnow} and brightness transforms manufacture frames that partly stand in for the real snowy appearance.
+    \item \textbf{Sand (+1.5\%)}: barely moved, hinting that the available transforms are a poor proxy for airborne dust.
+    \item \textbf{Fog ($-6.0\%$)} and \textbf{Rain ($-9.6\%$)}: augmentation actually sets these back. Two readings are plausible: the synthetic corruption may inject noise that erodes otherwise-useful features, or the extra regularisation may suppress cues that would have transferred on their own.
+\end{itemize}
+
+The payoff for the toughest condition is reinforced by Fig.~\ref{fig:snow_confusion}, which places the snow confusion matrices side by side. With augmentation, more mass concentrates on the diagonal for the held-out snow test set---the visual counterpart of the +27.8\% gain.
+
+\begin{figure}[htbp]
+    \centering
+    \begin{subfigure}{0.49\columnwidth}
+        \centering
+        \includegraphics[width=\linewidth]{lowo_snow_confusion.png}
+        \caption{LOWO-Snow}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}{0.49\columnwidth}
+        \centering
+        \includegraphics[width=\linewidth]{lowo_snow_aug_confusion.png}
+        \caption{LOWO-Snow+Aug}
+    \end{subfigure}
+    \caption{Normalised confusion matrices for the withheld snow test set: (a) plain LOWO and (b) LOWO with augmentation. Augmentation sharpens the diagonal, echoing the +27.8\% mAP@50 improvement.}
+    \label{fig:snow_confusion}
+\end{figure}
+
+\subsection{End-of-Training Metrics}
+
+Table~\ref{tab:final_metrics} lists the epoch-40 validation figures for all runs. LOWO models reach higher precision (0.68--0.86) than the baseline (0.62), reflecting how homogeneous their training weather is. The exception is LOWO-Snow+Aug, whose precision is the lowest (0.54) but whose recall is the highest (0.70)---a sign that augmentation pushes the detector toward firing more liberally.
+
+\begin{table}[htbp]
+\caption{Validation Metrics at the Final Epoch (40)}
+\label{tab:final_metrics}
+\centering
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Experiment} & \textbf{Precision} & \textbf{Recall} & \textbf{mAP@50} & \textbf{Box Loss} \\
+\midrule
+Baseline & 0.620 & 0.574 & 0.572 & 0.951 \\
+LOWO-Fog & 0.823 & 0.645 & 0.707 & 0.824 \\
+LOWO-Rain & 0.859 & 0.542 & 0.671 & 0.850 \\
+LOWO-Sand & 0.683 & 0.666 & 0.695 & 0.870 \\
+LOWO-Snow & 0.864 & 0.575 & 0.696 & 0.795 \\
+LOWO-Fog+Aug & 0.788 & 0.604 & 0.663 & 0.849 \\
+LOWO-Rain+Aug & 0.734 & 0.571 & 0.620 & 0.888 \\
+LOWO-Sand+Aug & 0.791 & 0.584 & 0.699 & 0.825 \\
+LOWO-Snow+Aug & 0.544 & 0.698 & 0.574 & 0.926 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ===================== V. Discussion =====================
+\section{Discussion}
+
+\subsection{A Ranking of Weather Difficulty}
+
+The experiments produce a consistent ordering of how hard each condition is to anticipate: Snow $>$ Sand $>$ Fog $>$ Rain. The ranking tracks how visually unlike the others each condition is. Snow is the outlier---white ground erases road-surface contrast, bright reflections saturate the sensor, and lane markings vanish---which is why it is the toughest unseen domain, in line with observations elsewhere in the driving literature \cite{sakaridis2021acdc}.
+
+\subsection{When Synthetic Weather Helps---and When It Hurts}
+
+The uneven returns from augmentation point to a simple rule of thumb: a synthetic transform pays off chiefly when it resembles the target condition, and can backfire when it merely washes out features that already transfer. Snow is the clear winner because \texttt{RandomSnow} lays down white overlays close to the real thing. For fog and rain, which the three training conditions already approximate, the extra corruption contributes noise rather than new information. A natural implication is to augment \textit{selectively}---matching the transform to the expected deployment gap instead of randomising weather wholesale.
+
+\subsection{Consequences of Class Imbalance}
+
+Because \textit{car} supplies 82.3\% of the labels, it dominates the averaged mAP, and the rarest categories (\textit{train} with one box, \textit{bicycle} with 26) yield unreliable per-class AP. Class-balanced sampling or a focal objective would be sensible next steps for a fairer picture across categories.
+
+\subsection{What This Means in Practice}
+
+For teams fielding perception systems, three take-aways follow:
+\begin{enumerate}
+    \item \textbf{Train with the weather in mind:} systems bound for winter service should fold snow-augmented frames into training, since snow is the largest exposure we found.
+    \item \textbf{Watch the domain, not just the score:} the LOWO validation--test gap (Table~\ref{tab:val_test_gap}) shows that a flattering validation number can hide poor behaviour on the road, so a deployment pipeline should flag out-of-distribution inputs.
+    \item \textbf{Augment with purpose:} blanket augmentation is not a free win; the transforms should be chosen to match the anticipated gap.
+\end{enumerate}
+
+\subsection{Limitations}
+
+\begin{enumerate}
+    \item \textbf{Size:} with only 1,027 images, DAWN limits statistical power and how far the conclusions extend to larger settings.
+    \item \textbf{Skew:} the lone \textit{train} box and the 26 \textit{bicycle} boxes rule out trustworthy analysis of rare categories.
+    \item \textbf{Single sensor:} we consider cameras only; fusing LiDAR or radar brings its own weather resilience and is a clear extension.
+    \item \textbf{One model:} we evaluate YOLO11-Nano alone, and purpose-built weather-robust designs (e.g. FCADet, MLE-YOLO) might behave differently across conditions.
+    \item \textbf{Default augmentation:} the Albumentations settings were left at their defaults; tuned or learned augmentation policies could do better.
+\end{enumerate}
+
+% ===================== VI. Conclusion =====================
+\section{Conclusion}
+
+We have presented a controlled look at how a compact detector, YOLO11-Nano, copes with weather it was never trained on, using the DAWN dataset and a Leave-One-Weather-Out protocol to put numbers on the cross-weather gap across fog, rain, sand, and snow.
+
+Three findings stand out. First, snow is the hardest condition to anticipate, shaving 39.5\% off the mixed-baseline mAP@50 when withheld. Second, synthetic weather augmentation helps selectively: it lifts snow sharply (+27.8\%), nudges sand (+1.5\%), and slightly harms fog ($-6.0\%$) and rain ($-9.6\%$). Third, a strong in-domain validation score (mAP@50 up to 0.73) can be misleading when deployment weather differs, with out-of-domain gaps as large as 0.34.
+
+These observations reinforce the case for weather-aware training and testing in safety-critical driving perception. Promising directions ahead include multi-sensor fusion, domain-adaptive architectures, and learned augmentation policies, all aimed at shrinking the cross-weather gap further.
+
+% ===================== References =====================
+\begin{thebibliography}{00}
+
+\bibitem{redmon2016yolo}
+J. Redmon, S. Divvala, R. Girshick, and A. Farhadi, ``You Only Look Once: Unified, Real-Time Object Detection,'' in \textit{Proc. IEEE CVPR}, 2016, pp. 779--788.
+
+\bibitem{liu2016ssd}
+W. Liu, D. Anguelov, D. Erhan, C. Szegedy, S. Reed, C.-Y. Fu, and A. C. Berg, ``SSD: Single Shot MultiBox Detector,'' in \textit{Proc. ECCV}, 2016, pp. 21--37.
+
+\bibitem{ren2015faster}
+S. Ren, K. He, R. Girshick, and J. Sun, ``Faster R-CNN: Towards Real-Time Object Detection with Region Proposal Networks,'' in \textit{IEEE Trans. Pattern Anal. Mach. Intell.}, vol. 39, no. 6, pp. 1137--1149, 2017.
+
+\bibitem{wang2018deep}
+M. Wang and W. Deng, ``Deep Visual Domain Adaptation: A Survey,'' \textit{Neurocomputing}, vol. 312, pp. 135--153, 2018.
+
+\bibitem{li2018benchmarking}
+B. Li, X. Peng, Z. Wang, J. Xu, and D. Feng, ``AOD-Net: All-in-One Dehazing Network,'' in \textit{Proc. IEEE ICCV}, 2017, pp. 4770--4778.
+
+\bibitem{yang2017deep}
+W. Yang, R. T. Tan, J. Feng, J. Liu, Z. Guo, and S. Yan, ``Deep Joint Rain Detection and Removal from a Single Image,'' in \textit{Proc. IEEE CVPR}, 2017, pp. 1357--1366.
+
+\bibitem{kenk2020dawn}
+M. A. Kenk and M. Hassaballah, ``DAWN: Vehicle Detection in Adverse Weather Nature Dataset,'' \textit{arXiv preprint arXiv:2008.05402}, 2020.
+
+\bibitem{yu2020bdd100k}
+F. Yu, H. Chen, X. Wang, W. Xian, Y. Chen, F. Liu, V. Madhavan, and T. Darrell, ``BDD100K: A Diverse Driving Dataset for Heterogeneous Multitask Learning,'' in \textit{Proc. IEEE CVPR}, 2020, pp. 2636--2645.
+
+\bibitem{sakaridis2021acdc}
+C. Sakaridis, D. Dai, and L. Van Gool, ``ACDC: The Adverse Conditions Dataset with Correspondences for Semantic Driving Scene Understanding,'' in \textit{Proc. IEEE ICCV}, 2021, pp. 10765--10775.
+
+\bibitem{wang2022generalizing}
+J. Wang, C. Lan, C. Liu, Y. Ouyang, T. Qin, W. Lu, Y. Chen, W. Zeng, and P. Yu, ``Generalizing to Unseen Domains: A Survey on Domain Generalization,'' \textit{IEEE Trans. Knowl. Data Eng.}, vol. 35, no. 8, pp. 8052--8072, 2023.
+
+\bibitem{ultralytics2024}
+G. Jocher, J. Qiu, and A. Chaurasia, ``Ultralytics YOLO,'' 2024. [Online]. Available: \url{https://github.com/ultralytics/ultralytics}
+
+\bibitem{buslaev2020albumentations}
+A. Buslaev, V. I. Iglovikov, E. Khvedchenya, A. Parinov, M. Druzhinin, and A. A. Kalinin, ``Albumentations: Fast and Flexible Image Augmentations,'' \textit{Information}, vol. 11, no. 2, p. 125, 2020.
+
+\bibitem{liu2024fcadet}
+Y. Liu, J. Wang, and H. Zhang, ``FCADet: Frequency-Calibrated Attention Detection for Adverse Weather Conditions,'' in \textit{Proc. AAAI}, 2024.
+
+\end{thebibliography}
+
+\end{document}

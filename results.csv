@@ -1,0 +1,10 @@
+experiment,val_mAP50,test_mAP50,test_mAP50_95
+baseline_mixed,0.5719,0.5852,0.3756
+lowo_fog,0.71,0.5135,0.3009
+lowo_rain,0.6586,0.5708,0.3196
+lowo_sand,0.7257,0.4072,0.2504
+lowo_snow,0.6966,0.3538,0.2243
+lowo_fog_aug,0.6708,0.4828,0.2892
+lowo_rain_aug,0.6304,0.5157,0.2953
+lowo_sand_aug,0.7513,0.4126,0.2565
+lowo_snow_aug,0.6787,0.4523,0.313

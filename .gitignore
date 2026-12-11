@@ -1,0 +1,48 @@
+# Raw DAWN dataset & generated YOLO dataset (download/generate locally)
+Fog/
+Rain/
+Sand/
+Snow/
+dataset_yolo/
+
+# Local training runs, temporary results, and archives
+runs/
+results/
+*.zip
+last.pt
+yolov8n.pt
+yolo11n.pt
+
+# Keep trained experiment checkpoints & charts in cross_weather_outputs/, ignore extra .pt elsewhere
+*.pt
+!cross_weather_outputs/*/weights/best.pt
+
+# Reports / study notes / local IDE & agent configs
+report/
+VIVA_PREPARATION_GUIDE.md
+.claude/
+.vscode/
+
+# Python & Jupyter
+__pycache__/
+*.py[cod]
+*$py.class
+.ipynb_checkpoints/
+.venv/
+venv/
+env/
+
+# LaTeX build artifacts
+ieee_paper/*.aux
+ieee_paper/*.log
+ieee_paper/*.out
+ieee_paper/*.toc
+ieee_paper/*.bbl
+ieee_paper/*.blg
+ieee_paper/*.synctex.gz
+ieee_paper/*.fls
+ieee_paper/*.fdb_latexmk
+
+# OS files
+.DS_Store
+Thumbs.db
